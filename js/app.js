@@ -30,31 +30,48 @@
   const hljsThemeLink   = document.getElementById('hljs-theme');
   const editorHighlight = document.getElementById('editorHighlight');
 
-  // ─── LaTeX Protection Tokens (null-byte delimited) ───
-  const LATEX_TOKENS = {
-    INLINE_BLOCK_PREFIX:  '\0LATEX_INLINE_',
-    INLINE_BLOCK_SUFFIX:  '_END\0',
-    DISPLAY_BLOCK_PREFIX: '\0LATEX_BLOCK_',
-    DISPLAY_BLOCK_SUFFIX: '_END\0'
-  };
-
   let currentFilePath = null;
   let currentFileBaseDir = null;
   let isFileDialogOpen = false;
 
   // ─── Marked.js Configuration ───
-  const renderer = new marked.Renderer();
-  renderer.code = function (codeObj) {
-    const code = typeof codeObj === 'object' ? codeObj.text : codeObj;
-    const lang = typeof codeObj === 'object' ? codeObj.lang : arguments[1];
+  // Restrict auto-detection to common languages — highlightAuto() against
+  // every registered grammar (~190) is the dominant render cost otherwise.
+  const HLJS_AUTO_SUBSET = [
+    'javascript', 'typescript', 'python', 'java', 'c', 'cpp', 'csharp', 'go',
+    'rust', 'ruby', 'php', 'kotlin', 'swift', 'bash', 'shell', 'powershell',
+    'sql', 'json', 'yaml', 'xml', 'css', 'markdown', 'diff', 'plaintext'
+  ];
+
+  // Cache highlighted blocks — the whole document is re-parsed on every
+  // debounced keystroke, but individual code blocks rarely change.
+  const hljsCache = new Map();
+  const HLJS_CACHE_MAX = 500;
+
+  function highlightCode(code, lang) {
+    const key = (lang || '') + '\u0000' + code;
+    const cached = hljsCache.get(key);
+    if (cached !== undefined) return cached;
+
     let highlighted;
     if (lang && hljs.getLanguage(lang)) {
       try { highlighted = hljs.highlight(code, { language: lang }).value; }
       catch (_) { highlighted = escapeHtml(code); }
     } else {
-      try { highlighted = hljs.highlightAuto(code).value; }
+      try { highlighted = hljs.highlightAuto(code, HLJS_AUTO_SUBSET).value; }
       catch (_) { highlighted = escapeHtml(code); }
     }
+
+    if (hljsCache.size >= HLJS_CACHE_MAX) hljsCache.clear();
+    hljsCache.set(key, highlighted);
+    return highlighted;
+  }
+
+  const renderer = new marked.Renderer();
+  renderer.code = function (codeObj) {
+    const code = typeof codeObj === 'object' ? codeObj.text : codeObj;
+    const lang = typeof codeObj === 'object' ? codeObj.lang : arguments[1];
+    const highlighted = highlightCode(code, lang);
     const langClass = lang ? ` class="language-${lang}"` : '';
     return `<pre><code${langClass}>${highlighted}</code></pre>`;
   };
@@ -135,9 +152,10 @@
       }
       if (inFence) { out.push(hlSpan('md-hl-code-text', escapeHtml(raw))); continue; }
 
-      if (trimmed === '$$' || trimmed === '\\[' || trimmed === '\\]') {
-        if (trimmed === '$$') inMathBlock = !inMathBlock;
-        else if (trimmed === '\\[') inMathBlock = true;
+      const stripped = trimmed.trimEnd();
+      if (stripped === '$$' || stripped === '\\[' || stripped === '\\]') {
+        if (stripped === '$$') inMathBlock = !inMathBlock;
+        else if (stripped === '\\[') inMathBlock = true;
         else inMathBlock = false;
         out.push(hlSpan('md-hl-math-delim', escapeHtml(raw)));
         continue;
@@ -205,6 +223,15 @@
             i = end + 2; continue;
           }
         }
+        if (text[i + 1] === '[') {
+          const end = text.indexOf('\\]', i + 2);
+          if (end !== -1) {
+            result += hlSpan('md-hl-math-delim', escapeHtml('\\['))
+                    + hlMathContent(text.substring(i + 2, end))
+                    + hlSpan('md-hl-math-delim', escapeHtml('\\]'));
+            i = end + 2; continue;
+          }
+        }
         if ('\\`*_{}[]()#+-.!$~>|'.includes(text[i + 1])) {
           result += escapeHtml(text.substring(i, i + 2));
           i += 2; continue;
@@ -222,12 +249,14 @@
       }
 
       if (text[i] === '$') {
-        const end = text.indexOf('$', i + 1);
-        if (end !== -1 && end > i + 1) {
+        // Mirror the inlineMath tokenizer's currency guards so the overlay
+        // only colours spans the preview will actually render as math.
+        const m = /^\$(?!\s)((?:\\.|[^\n$\\])+?)\$(?!\d)/.exec(text.slice(i));
+        if (m && !/\s$/.test(m[1])) {
           result += hlSpan('md-hl-math-delim', '$')
-                  + hlMathContent(text.substring(i + 1, end))
+                  + hlMathContent(m[1])
                   + hlSpan('md-hl-math-delim', '$');
-          i = end + 1; continue;
+          i += m[0].length; continue;
         }
       }
 
@@ -308,9 +337,25 @@
     return result;
   }
 
+  // Keep the overlay's wrap width identical to the textarea's. When the
+  // textarea grows a vertical scrollbar its content width shrinks, so long
+  // lines wrap earlier than in the (scrollbar-less) overlay — every visual
+  // line then drifts and the caret no longer matches the visible text.
+  function syncHighlightMetrics() {
+    if (!editorHighlight) return;
+    const scrollbarW = editor.offsetWidth - editor.clientWidth;
+    const inset = scrollbarW > 0 ? `${scrollbarW}px` : '0px';
+    if (editorHighlight.style.right !== inset) {
+      editorHighlight.style.right = inset;
+    }
+    editorHighlight.scrollTop = editor.scrollTop;
+    editorHighlight.scrollLeft = editor.scrollLeft;
+  }
+
   function syncHighlight() {
     if (!editorHighlight) return;
     editorHighlight.innerHTML = highlightMarkdown(editor.value) + '\n';
+    syncHighlightMetrics();
   }
 
   marked.setOptions({
@@ -319,6 +364,91 @@
     pedantic: false,
     renderer: renderer
   });
+
+  // ─── KaTeX Math via Marked Tokenizer Extensions ───
+  // Math is tokenized during the marked parse itself (instead of the old
+  // extract-token/restore/auto-render pipeline). This guarantees:
+  //   - \( \) and \[ \] survive marked's escape handling,
+  //   - math inside lists/blockquotes still renders,
+  //   - $a *b* c$ is captured before emphasis splits it,
+  //   - display blocks never merge surrounding paragraphs.
+  function renderKatex(tex, displayMode) {
+    if (typeof katex === 'undefined') {
+      const raw = displayMode ? `$$${tex}$$` : `$${tex}$`;
+      return `<code>${escapeHtml(raw)}</code>`;
+    }
+    try {
+      return katex.renderToString(tex, {
+        displayMode,
+        throwOnError: false,
+        errorColor: '#cc0000',
+        strict: false,
+        output: 'htmlAndMathml'
+      });
+    } catch (err) {
+      return `<span style="color:#cc0000" title="${escapeHtml(err.message)}">${escapeHtml(tex)}</span>`;
+    }
+  }
+
+  const BLOCK_MATH_RULES = [
+    // $$ ... $$ — closing delimiter must end its line
+    /^ {0,3}\$\$([\s\S]+?)\$\$[ \t]*(?:\n|$)/,
+    // \[ ... \]
+    /^ {0,3}\\\[([\s\S]+?)\\\][ \t]*(?:\n|$)/
+  ];
+
+  const blockMathExtension = {
+    name: 'blockMath',
+    level: 'block',
+    start(src) {
+      const m = src.match(/^ {0,3}(?:\$\$|\\\[)/m);
+      return m ? m.index : undefined;
+    },
+    tokenizer(src) {
+      for (const rule of BLOCK_MATH_RULES) {
+        const m = rule.exec(src);
+        if (m) {
+          return { type: 'blockMath', raw: m[0], text: m[1].trim() };
+        }
+      }
+      return undefined;
+    },
+    renderer(token) {
+      return renderKatex(token.text, true) + '\n';
+    }
+  };
+
+  const inlineMathExtension = {
+    name: 'inlineMath',
+    level: 'inline',
+    start(src) {
+      const i = src.search(/\$|\\\(|\\\[/);
+      return i === -1 ? undefined : i;
+    },
+    tokenizer(src) {
+      let m = /^\\\(([\s\S]+?)\\\)/.exec(src);
+      if (m) return { type: 'inlineMath', raw: m[0], text: m[1].trim(), displayMode: false };
+
+      m = /^\\\[([\s\S]+?)\\\]/.exec(src);
+      if (m) return { type: 'inlineMath', raw: m[0], text: m[1].trim(), displayMode: true };
+
+      m = /^\$\$([\s\S]+?)\$\$/.exec(src);
+      if (m) return { type: 'inlineMath', raw: m[0], text: m[1].trim(), displayMode: true };
+
+      // Single $...$: opener not followed by whitespace, closer not preceded
+      // by whitespace and not followed by a digit (avoids currency: "$5 and $10").
+      m = /^\$(?!\s)((?:\\.|[^\n$\\])+?)\$(?!\d)/.exec(src);
+      if (m && !/\s$/.test(m[1])) {
+        return { type: 'inlineMath', raw: m[0], text: m[1], displayMode: false };
+      }
+      return undefined;
+    },
+    renderer(token) {
+      return renderKatex(token.text, token.displayMode);
+    }
+  };
+
+  marked.use({ extensions: [blockMathExtension, inlineMathExtension] });
 
   function isRemoteOrSpecialSource(src) {
     if (/^[a-zA-Z]:[\\/]/.test(src)) return false;
@@ -334,149 +464,6 @@
     const origin = window.location.origin || '';
     const query = `baseDir=${encodeURIComponent(currentFileBaseDir)}&src=${encodeURIComponent(raw)}`;
     return `${origin}/api/local-file?${query}`;
-  }
-
-  // ─── Phase 1A: Extract Display Math Blocks ───
-  function extractDisplayMathBlocks(text) {
-    if (!text) return { text, blocks: [] };
-
-    const blocks = [];
-    let index = 0;
-
-    function replaceDisplayMath(segment) {
-      let result = segment;
-      result = result.replace(/\\\[[\s\S]*?\\\]/g, (match) => {
-        const content = match.slice(2, -2);
-        const token = `${LATEX_TOKENS.DISPLAY_BLOCK_PREFIX}${index}${LATEX_TOKENS.DISPLAY_BLOCK_SUFFIX}`;
-        blocks.push({ delimiter: '\\[', content });
-        index += 1;
-        return token;
-      });
-      result = result.replace(/\$\$[\s\S]*?\$\$/g, (match) => {
-        const content = match.slice(2, -2);
-        const token = `${LATEX_TOKENS.DISPLAY_BLOCK_PREFIX}${index}${LATEX_TOKENS.DISPLAY_BLOCK_SUFFIX}`;
-        blocks.push({ delimiter: '$$', content });
-        index += 1;
-        return token;
-      });
-      return result;
-    }
-
-    function replaceDisplayMathOutsideInlineCode(segment) {
-      const inlineCodeRegex = /`[^`\n]*`/g;
-      let lastIdx = 0;
-      let result = '';
-      let m;
-      while ((m = inlineCodeRegex.exec(segment))) {
-        result += replaceDisplayMath(segment.slice(lastIdx, m.index));
-        result += m[0];
-        lastIdx = inlineCodeRegex.lastIndex;
-      }
-      result += replaceDisplayMath(segment.slice(lastIdx));
-      return result;
-    }
-
-    const fenceRegex = /```[\s\S]*?```/g;
-    let lastIdx = 0;
-    let rebuilt = '';
-    let m;
-    while ((m = fenceRegex.exec(text))) {
-      rebuilt += replaceDisplayMathOutsideInlineCode(text.slice(lastIdx, m.index));
-      rebuilt += m[0];
-      lastIdx = fenceRegex.lastIndex;
-    }
-    rebuilt += replaceDisplayMathOutsideInlineCode(text.slice(lastIdx));
-
-    return { text: rebuilt, blocks };
-  }
-
-  // ─── Phase 1B: Extract Inline Math \(...\) ───
-  function extractInlineMath(text) {
-    if (!text) return { text, inlines: [] };
-
-    const inlines = [];
-    let index = 0;
-
-    function replaceInlineMath(segment) {
-      return segment.replace(/\\\([\s\S]*?\\\)/g, (match) => {
-        const token = `${LATEX_TOKENS.INLINE_BLOCK_PREFIX}${index}${LATEX_TOKENS.INLINE_BLOCK_SUFFIX}`;
-        inlines.push(match);
-        index += 1;
-        return token;
-      });
-    }
-
-    function replaceOutsideInlineCode(segment) {
-      const inlineCodeRegex = /`[^`\n]*`/g;
-      let lastIdx = 0;
-      let result = '';
-      let m;
-      while ((m = inlineCodeRegex.exec(segment))) {
-        result += replaceInlineMath(segment.slice(lastIdx, m.index));
-        result += m[0];
-        lastIdx = inlineCodeRegex.lastIndex;
-      }
-      result += replaceInlineMath(segment.slice(lastIdx));
-      return result;
-    }
-
-    const fenceRegex = /```[\s\S]*?```/g;
-    let lastIdx = 0;
-    let rebuilt = '';
-    let m;
-    while ((m = fenceRegex.exec(text))) {
-      rebuilt += replaceOutsideInlineCode(text.slice(lastIdx, m.index));
-      rebuilt += m[0];
-      lastIdx = fenceRegex.lastIndex;
-    }
-    rebuilt += replaceOutsideInlineCode(text.slice(lastIdx));
-
-    return { text: rebuilt, inlines };
-  }
-
-  // ─── Phase 3A: Restore Inline Math \(...\) ───
-  function restoreInlineMath(html, inlines) {
-    if (!html || !inlines.length) return html;
-    return inlines.reduce((result, expr, idx) => {
-      const token = `${LATEX_TOKENS.INLINE_BLOCK_PREFIX}${idx}${LATEX_TOKENS.INLINE_BLOCK_SUFFIX}`;
-      const content = expr.slice(2, -2);
-      const escaped = `\\(${escapeHtml(content)}\\)`;
-      return result.replace(new RegExp(escapeRegex(token), 'g'), escaped);
-    }, html);
-  }
-
-  // ─── Phase 3B: Restore Display Math Blocks ───
-  function restoreDisplayMathBlocks(html, blocks) {
-    if (!html || !blocks.length) return html;
-    return blocks.reduce((result, block, idx) => {
-      const token = `${LATEX_TOKENS.DISPLAY_BLOCK_PREFIX}${idx}${LATEX_TOKENS.DISPLAY_BLOCK_SUFFIX}`;
-      const trimmed = block.content.trim();
-      const safeContent = escapeHtml(trimmed);
-      const restored = block.delimiter === '\\['
-        ? `\\[\n${safeContent}\n\\]`
-        : `$$\n${safeContent}\n$$`;
-      return result.replace(new RegExp(escapeRegex(token), 'g'), restored);
-    }, html);
-  }
-
-  function escapeRegex(str) {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  // ─── Phase 4: KaTeX Rendering ───
-  function applyKaTeX(element) {
-    if (typeof window.renderMathInElement === 'function' && typeof katex !== 'undefined') {
-      window.renderMathInElement(element, {
-        delimiters: [
-          { left: '$$',  right: '$$',  display: true },
-          { left: '$',   right: '$',   display: false },
-          { left: '\\[', right: '\\]', display: true },
-          { left: '\\(', right: '\\)', display: false }
-        ],
-        throwOnError: false,
-        errorColor: '#cc0000'
-      });
-    }
   }
 
   // ─── Korean Markdown Bold Span Fixer ───
@@ -584,6 +571,12 @@
 
       if (inInlineCode) { result.push(text[i]); i++; continue; }
 
+      // Pass math spans through verbatim so their contents are never rewritten.
+      if (text[i] === '$' || (text[i] === '\\' && (text[i + 1] === '(' || text[i + 1] === '['))) {
+        const m = /^(?:\$\$[\s\S]+?\$\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|\$(?!\s)(?:\\.|[^\n$\\])+?\$)/.exec(text.slice(i));
+        if (m) { result.push(m[0]); i += m[0].length; continue; }
+      }
+
       if (i + 1 < n && text[i] === '*' && text[i + 1] === '*') {
         let isPotentialClosing = false;
         if (result.length > 0) {
@@ -620,18 +613,8 @@
   function renderMarkdown(md) {
     if (!md || !md.trim()) return '';
 
-    const displayExtraction = extractDisplayMathBlocks(md);
-    let processed = displayExtraction.text;
-
-    const inlineExtraction = extractInlineMath(processed);
-    processed = inlineExtraction.text;
-
-    processed = fixKoreanBoldSpans(processed);
-
+    const processed = fixKoreanBoldSpans(md);
     let html = marked.parse(processed);
-
-    html = restoreInlineMath(html, inlineExtraction.inlines);
-    html = restoreDisplayMathBlocks(html, displayExtraction.blocks);
     html = rewriteHtmlImageSources(html);
 
     return html;
@@ -664,7 +647,6 @@
 
       if (html) {
         preview.innerHTML = html;
-        applyKaTeX(preview);
       } else {
         preview.innerHTML = `
           <div class="empty-state">
@@ -844,11 +826,11 @@
   };
 
   // ─── Keyboard Shortcuts ───
-  const WRAP_PAIRS = { '*': '*', '`': '`', '(': ')', '[': ']', '$': '$', "'": "'", '"': '"' };
-  const BRACKET_PAIRS = { '(': ')', '[': ']' };
+  const WRAP_PAIRS = { '*': '*', '`': '`', '(': ')', '[': ']', '{': '}', '<': '>', '$': '$', "'": "'", '"': '"' };
+  const BRACKET_PAIRS = { '(': ')', '[': ']', '{': '}', '<': '>' };
   const QUOTE_PAIRS = { "'": "'", '"': '"' };
-  const OVERTYPE_CHARS = new Set([')', ']', "'", '"']);
-  const DELETE_PAIRS = { '(': ')', '[': ']', "'": "'", '"': '"', '`': '`' };
+  const OVERTYPE_CHARS = new Set([')', ']', '}', '>', "'", '"']);
+  const DELETE_PAIRS = { '(': ')', '[': ']', '{': '}', '<': '>', "'": "'", '"': '"', '`': '`' };
 
   editor.addEventListener('keydown', (e) => {
     const start = editor.selectionStart;
@@ -911,7 +893,10 @@
       const nextChar = text[start] || '';
       const prevChar = start > 0 ? text[start - 1] : '';
 
-      if (OVERTYPE_CHARS.has(e.key) && nextChar === e.key) {
+      // Overtype a closing char instead of inserting a duplicate — but never
+      // swallow ">" at line start / after whitespace (blockquote nesting).
+      const blockquoteContext = e.key === '>' && (!prevChar || /\s/.test(prevChar));
+      if (OVERTYPE_CHARS.has(e.key) && nextChar === e.key && !blockquoteContext) {
         e.preventDefault();
         editor.selectionStart = editor.selectionEnd = start + 1;
         return;
@@ -1112,7 +1097,6 @@
         <div class="empty-state">
           <p>No content to export.</p>
         </div>`;
-      applyKaTeX(preview);
 
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
@@ -1146,9 +1130,8 @@
         return;
       }
 
-      // Render to preview so KaTeX runs, then grab the output.
+      // Render to preview (math is already KaTeX HTML), then grab the output.
       preview.innerHTML = html;
-      applyKaTeX(preview);
 
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
@@ -1380,22 +1363,14 @@ def gradient_descent(f, grad_f, x0, lr=0.01, epochs=1000):
     editor.addEventListener('input', updatePreview);
     editor.addEventListener('keyup', updateCursorPos);
     editor.addEventListener('click', updateCursorPos);
-    let _scrollLock = false;
-    editor.addEventListener('scroll', () => {
-      if (_scrollLock || !editorHighlight) return;
-      _scrollLock = true;
-      editorHighlight.scrollTop = editor.scrollTop;
-      editorHighlight.scrollLeft = editor.scrollLeft;
-      requestAnimationFrame(() => { _scrollLock = false; });
-    });
-    if (editorHighlight) {
-      editorHighlight.addEventListener('scroll', () => {
-        if (_scrollLock) return;
-        _scrollLock = true;
-        editor.scrollTop = editorHighlight.scrollTop;
-        editor.scrollLeft = editorHighlight.scrollLeft;
-        requestAnimationFrame(() => { _scrollLock = false; });
-      });
+    editor.addEventListener('scroll', syncHighlightMetrics);
+
+    // Re-measure when the pane is resized (drag resizer, window resize,
+    // view-mode switch) so the overlay's wrap width tracks the textarea's.
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(syncHighlightMetrics).observe(editor);
+    } else {
+      window.addEventListener('resize', syncHighlightMetrics);
     }
 
     themeToggle.addEventListener('click', toggleTheme);

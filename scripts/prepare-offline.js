@@ -16,7 +16,6 @@ const SKIP_CHROMIUM = process.argv.includes('--skip-chromium');
 const CDN_ASSETS = [
   { url: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css',                dest: 'katex/katex.min.css' },
   { url: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js',                 dest: 'katex/katex.min.js' },
-  { url: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js',   dest: 'katex/contrib/auto-render.min.js' },
   { url: 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js',                 dest: 'marked/marked.umd.js' },
   { url: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js',  dest: 'hljs/highlight.min.js' },
   { url: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css', dest: 'hljs/styles/github-dark.min.css' },

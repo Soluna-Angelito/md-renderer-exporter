@@ -8,6 +8,9 @@ const { execFile } = require('child_process');
 
 const app  = express();
 const PORT = process.env.PORT || 8766;
+// Loopback only — /api/local-file and /api/save-markdown must never be
+// reachable from other machines on the network.
+const HOST = process.env.HOST || '127.0.0.1';
 
 app.use(express.json({ limit: '50mb' }));
 
@@ -220,7 +223,9 @@ const GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Inter:wght@30
 
 function resolveCdnUrl(cdnUrl) {
   if (!vendorManifest || !vendorManifest.urlMap[cdnUrl]) return cdnUrl;
-  return `http://localhost:${PORT}${vendorManifest.urlMap[cdnUrl]}`;
+  // 127.0.0.1 (not "localhost") — the server binds IPv4 loopback, and Chrome
+  // may resolve "localhost" to ::1 first.
+  return `http://127.0.0.1:${PORT}${vendorManifest.urlMap[cdnUrl]}`;
 }
 
 // ─── Build the standalone HTML that Puppeteer will render ───
@@ -468,7 +473,7 @@ app.post('/api/export-pdf', async (req, res) => {
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
 // ─── Start ───
-app.listen(PORT, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`MD Renderer server running at http://localhost:${PORT}`);
   if (vendorManifest) console.log('[offline] Offline mode active — using local vendor assets.');
   const chromePath = findChrome();
@@ -479,4 +484,13 @@ app.listen(PORT, () => {
     console.warn('      Set CHROME_PATH, install Chrome, or run "npm run prepare-offline".');
   }
   console.log('Press Ctrl+C to stop.');
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use — is MD Renderer already running?`);
+    console.error('Stop the other instance (stop.bat) or set a different PORT.');
+    process.exit(1);
+  }
+  throw err;
 });
