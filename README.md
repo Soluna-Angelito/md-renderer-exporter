@@ -15,11 +15,13 @@ A local-first Markdown + LaTeX editor with live preview, syntax highlighting, an
 - **Live Preview** — Real-time rendering as you type with debounced updates and render-time reporting
 - **LaTeX Mathematics** — Full KaTeX support for all four delimiter styles: `$...$`, `$$...$$`, `\(...\)`, and `\[...\]`
 - **Syntax Highlighting** — Fenced code blocks with automatic language detection via highlight.js
+- **Mermaid Diagrams** — ` ```mermaid ` blocks render as flowcharts, sequence diagrams, class/state/Gantt charts, etc. (the same syntax ChatGPT and Claude render); the library is loaded only when a diagram appears
 - **PDF Export** — Three output modes:
-  - **Multi-page** (A4/Letter) — paginated with automatic page breaks
+  - **Multi-page** (A4/Letter) — paginated; headings, equations, code blocks, tables and diagrams are kept off page boundaries
   - **Single-page** — one continuous page sized to fit the content
   - **Print (browser)** — native browser print dialog as a fallback
-- **Dark / Light Theme** — Toggle between GitHub-inspired dark and light themes; PDF output respects the active theme
+- **Color Schemes** — Light, Dark (GitHub), Monokai and Mariana (Sublime Text's bundled schemes), and Aurora (the rendered-Markdown look of the "Soy Lunita" To-do app). Applies to the UI, editor highlighting, code blocks and diagrams; PDF output uses the active scheme
+- **Text Size** — Slider in each pane header (50–200%), or `Ctrl` + mouse wheel over a pane. Editor and preview are independent and remembered; the preview size never changes PDF output
 - **File I/O** — Open, Save, and Save As through native Windows file dialogs (PowerShell-backed)
 - **Local Image Support** — Relative image paths from opened `.md` files are resolved and served by the backend
 - **Resizable Panes** — Drag the divider to adjust the editor/preview split ratio
@@ -40,7 +42,8 @@ A local-first Markdown + LaTeX editor with live preview, syntax highlighting, an
 | Markdown | Marked.js 12.x (CDN) |
 | Math | KaTeX 0.16.x (CDN) |
 | Syntax | highlight.js 11.x (CDN) |
-| Fonts | Inter, JetBrains Mono, Merriweather (Google Fonts) |
+| Diagrams | Mermaid 11.x (CDN, lazy-loaded) |
+| Fonts | Inter, JetBrains Mono, Merriweather; Bricolage Grotesque, Plus Jakarta Sans, IBM Plex Mono for Aurora (Google Fonts) |
 | Frontend | Vanilla JS, custom CSS with CSS custom properties |
 
 ## Prerequisites
@@ -83,6 +86,8 @@ Press `Ctrl+C` in the terminal, or on Windows run **`stop.bat`** to kill the pro
 4. **Save** with `Ctrl+S` or **Save As** with `Ctrl+Shift+S`.
 5. **Export PDF** via the dropdown button — choose multi-page, single-page, or browser print.
 6. **Copy HTML** using the button in the preview header.
+7. **Pick a color scheme** with the palette button in the toolbar.
+8. **Resize text** with the `A — A` slider in either pane header, `Ctrl` + mouse wheel over a pane, or click the percentage to reset to 100%.
 
 ## API Reference
 
@@ -104,13 +109,13 @@ The `/api/export-pdf` endpoint accepts the following body parameters:
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
 | `html` | string | — | Pre-rendered HTML content (required) |
-| `theme` | `dark` \| `light` | `dark` | Color theme applied to the PDF |
+| `theme` | `light` \| `dark` \| `monokai` \| `mariana` \| `aurora` | `dark` | Color scheme applied to the PDF |
 | `mode` | `multi` \| `single` | `multi` | Multi-page (paginated A4/Letter) or single continuous page |
 | `format` | `a4` \| `letter` | `a4` | Page format for multi-page mode; sets width for single-page mode |
 
 ## Offline / Airgapped Mode
 
-The default (online) mode loads KaTeX, Marked, highlight.js, and Google Fonts from CDNs. For environments without internet access, you can prepare a fully self-contained offline build:
+The default (online) mode loads KaTeX, Marked, highlight.js, Mermaid, and Google Fonts from CDNs. For environments without internet access, you can prepare a fully self-contained offline build:
 
 ```bash
 # On a machine with internet — download all CDN assets + Chromium
@@ -121,6 +126,8 @@ npm run prepare-offline -- --skip-chromium
 ```
 
 This creates a `vendor/` directory containing all external resources. The server auto-detects `vendor/manifest.json` at startup and switches to offline mode automatically.
+
+If you prepared `vendor/` with an earlier version, run the script again: it adds Mermaid and the Aurora fonts.
 
 **Deploying to an airgapped machine:**
 
@@ -141,7 +148,7 @@ md-renderer/
 ├── js/
 │   └── app.js         # Client-side logic — Markdown/LaTeX pipeline, UI, API calls
 ├── css/
-│   └── style.css      # Theming (dark/light), layout, Markdown body styles, print styles
+│   └── style.css      # Color schemes, code/diagram colors, layout, Markdown body styles, print styles
 ├── scripts/
 │   ├── prepare-offline.js   # Downloads CDN assets, fonts, and Chromium for offline use
 │   └── prepare-offline.bat  # Windows wrapper for the preparation script
@@ -169,6 +176,8 @@ md-renderer/
 | `Ctrl+Shift+S` | Save As |
 | `Ctrl+O` | Open file |
 | `Tab` | Insert 2-space indent |
+| `Ctrl` + mouse wheel | Text size of the pane under the pointer |
+| `Esc` | Close an open menu |
 
 ## License
 

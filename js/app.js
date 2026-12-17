@@ -15,7 +15,11 @@
   const statusChars   = document.getElementById('statusChars');
   const statusFile    = document.getElementById('statusFile');
   const renderTime    = document.getElementById('renderTime');
-  const themeToggle   = document.getElementById('themeToggle');
+  const themeGroup    = document.getElementById('themeGroup');
+  const themeBtn      = document.getElementById('themeBtn');
+  const themeDropdown = document.getElementById('themeDropdown');
+  const editorWrap    = document.getElementById('editorWrap');
+  const previewWrap   = document.getElementById('previewWrap');
   const openFileBtn     = document.getElementById('openFileBtn');
   const saveGroup       = document.getElementById('saveGroup');
   const saveBtn         = document.getElementById('saveBtn');
@@ -27,7 +31,6 @@
   const toastContainer  = document.getElementById('toastContainer');
   const copyHtmlBtn     = document.getElementById('copyHtmlBtn');
   const viewToggle      = document.getElementById('viewToggle');
-  const hljsThemeLink   = document.getElementById('hljs-theme');
   const editorHighlight = document.getElementById('editorHighlight');
 
   let currentFilePath = null;
@@ -71,6 +74,9 @@
   renderer.code = function (codeObj) {
     const code = typeof codeObj === 'object' ? codeObj.text : codeObj;
     const lang = typeof codeObj === 'object' ? codeObj.lang : arguments[1];
+    if (String(lang || '').trim().split(/\s+/)[0].toLowerCase() === 'mermaid') {
+      return mermaidBlockHtml(code);
+    }
     const highlighted = highlightCode(code, lang);
     const langClass = lang ? ` class="language-${lang}"` : '';
     return `<pre><code${langClass}>${highlighted}</code></pre>`;
@@ -450,6 +456,193 @@
 
   marked.use({ extensions: [blockMathExtension, inlineMathExtension] });
 
+  // ─── Mermaid Diagrams (```mermaid fenced blocks) ───
+  // The marked renderer runs synchronously but mermaid renders async, so a
+  // block is emitted either as its cached SVG or as a placeholder that
+  // renderPendingMermaid() fills in after the preview is updated. SVGs are
+  // cached per (theme, source): typing elsewhere never re-renders a diagram.
+  const MERMAID_CACHE_MAX = 60;
+  const mermaidState = {
+    loader: null,          // Promise<mermaid> while/after the script loads
+    initializedFor: null,  // theme the library was last initialized with
+    cache: new Map(),      // key -> rendered html (svg or error box)
+    pending: new Map(),    // key -> Promise<html>
+    lastByIndex: [],       // block index -> last html, shown while re-rendering
+    queue: Promise.resolve(),  // renders run one at a time (initialize is global)
+    seq: 0
+  };
+  let mermaidBlockIndex = 0;   // reset at the start of every markdown render
+
+  function currentTheme() {
+    return document.documentElement.getAttribute('data-theme') || 'dark';
+  }
+
+  function mermaidCacheKey(code) {
+    return currentTheme() + '\u0000' + code;
+  }
+
+  function mermaidBlockHtml(code) {
+    const index = mermaidBlockIndex++;
+    const hit = mermaidState.cache.get(mermaidCacheKey(code));
+    if (hit !== undefined) {
+      mermaidState.lastByIndex[index] = hit;
+      return `<div class="mermaid-block" data-mermaid-index="${index}">${hit}</div>\n`;
+    }
+    // While this diagram renders, keep showing what was there before (dimmed)
+    // so the preview doesn't jump on every keystroke inside the block.
+    const stale = mermaidState.lastByIndex[index]
+      || '<div class="mermaid-loading">Rendering diagram…</div>';
+    return `<div class="mermaid-block mermaid-pending" data-mermaid-index="${index}" data-mermaid-src="${escapeHtml(code)}">${stale}</div>\n`;
+  }
+
+  function mermaidErrorHtml(title, detail) {
+    return `<div class="mermaid-error"><strong>${escapeHtml(title)}</strong>`
+      + (detail ? `<pre>${escapeHtml(detail)}</pre>` : '') + '</div>';
+  }
+
+  function loadMermaid() {
+    const ready = () => {
+      const mm = window.mermaid;
+      return mm && typeof mm.initialize === 'function' ? mm : (mm && mm.default);
+    };
+    if (ready()) return Promise.resolve(ready());
+    if (mermaidState.loader) return mermaidState.loader;
+
+    const meta = document.querySelector('meta[name="mermaid-src"]');
+    const src = meta ? meta.getAttribute('content') : '';
+    mermaidState.loader = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      script.onload = () => {
+        const mm = ready();
+        if (mm) resolve(mm);
+        else reject(new Error('Mermaid script loaded but did not register.'));
+      };
+      script.onerror = () => {
+        script.remove();
+        reject(new Error(`Could not load ${src}`));
+      };
+      document.head.appendChild(script);
+    }).then(async (mm) => {
+      // Mermaid measures label text at render time — measure with the real
+      // web fonts, not the fallback, or labels overflow their boxes later.
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      return mm;
+    }).catch((err) => {
+      mermaidState.loader = null;   // allow a retry on the next render
+      throw err;
+    });
+    return mermaidState.loader;
+  }
+
+  // Theme the diagrams from the active color scheme's CSS variables.
+  function initMermaidForTheme(mm) {
+    const theme = currentTheme();
+    if (mermaidState.initializedFor === theme) return;
+    const css = getComputedStyle(document.documentElement);
+    const v = (name) => css.getPropertyValue(name).trim();
+    const font = v('--preview-font') || 'sans-serif';
+    mm.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      suppressErrorRendering: true,
+      theme: 'base',
+      fontFamily: font,
+      flowchart: { useMaxWidth: true, htmlLabels: true },
+      themeVariables: {
+        darkMode: theme !== 'light',
+        background: v('--preview-bg'),
+        fontFamily: font,
+        fontSize: '15px',
+        primaryColor: v('--mm-node'),
+        primaryTextColor: v('--preview-text'),
+        primaryBorderColor: v('--mm-border'),
+        secondaryColor: v('--mm-alt'),
+        secondaryTextColor: v('--preview-text'),
+        secondaryBorderColor: v('--mm-border'),
+        tertiaryColor: v('--mm-cluster'),
+        tertiaryTextColor: v('--preview-text'),
+        tertiaryBorderColor: v('--mm-line'),
+        lineColor: v('--mm-line'),
+        textColor: v('--preview-text'),
+        mainBkg: v('--mm-node'),
+        nodeBorder: v('--mm-border'),
+        clusterBkg: v('--mm-cluster'),
+        clusterBorder: v('--mm-line'),
+        edgeLabelBackground: v('--preview-bg'),
+        noteBkgColor: v('--mm-note'),
+        noteTextColor: v('--preview-text'),
+        noteBorderColor: v('--mm-note-border')
+      }
+    });
+    mermaidState.initializedFor = theme;
+  }
+
+  function renderMermaidSource(mm, code) {
+    const key = mermaidCacheKey(code);
+    if (mermaidState.cache.has(key)) return Promise.resolve(mermaidState.cache.get(key));
+    if (mermaidState.pending.has(key)) return mermaidState.pending.get(key);
+
+    const theme = currentTheme();
+    const job = mermaidState.queue.then(async () => {
+      if (currentTheme() !== theme) {
+        // The scheme changed while queued; the re-render asks again.
+        mermaidState.pending.delete(key);
+        return null;
+      }
+      initMermaidForTheme(mm);
+      const id = `mermaid-${Date.now().toString(36)}-${++mermaidState.seq}`;
+      let html;
+      try {
+        await mm.parse(code);
+        const { svg } = await mm.render(id, code);
+        html = svg;
+      } catch (err) {
+        const detail = (err && (err.message || err.str)) || String(err);
+        html = mermaidErrorHtml('Mermaid diagram error', detail);
+        // A failed render can leave its scratch nodes in <body>.
+        for (const leftover of [document.getElementById(id), document.getElementById('d' + id)]) {
+          if (leftover && !preview.contains(leftover)) leftover.remove();
+        }
+      }
+      if (mermaidState.cache.size >= MERMAID_CACHE_MAX) mermaidState.cache.clear();
+      mermaidState.cache.set(key, html);
+      mermaidState.pending.delete(key);
+      return html;
+    });
+    mermaidState.queue = job.catch(() => {});
+    mermaidState.pending.set(key, job);
+    return job;
+  }
+
+  // Fill every placeholder under `root`; resolves when all are done, so PDF
+  // export / copy can wait for finished diagrams.
+  async function renderPendingMermaid(root) {
+    const blocks = Array.from(root.querySelectorAll('.mermaid-block[data-mermaid-src]'));
+    if (!blocks.length) return;
+
+    let mm;
+    try {
+      mm = await loadMermaid();
+    } catch (err) {
+      const html = mermaidErrorHtml('Mermaid could not be loaded', err.message);
+      blocks.forEach((el) => { if (el.isConnected) el.innerHTML = html; });
+      return;
+    }
+
+    await Promise.all(blocks.map(async (el) => {
+      const html = await renderMermaidSource(mm, el.getAttribute('data-mermaid-src'));
+      // The preview may have been re-rendered meanwhile; the newer pass has
+      // its own placeholder waiting on the same (now cached) result.
+      if (html === null || !el.isConnected) return;
+      el.innerHTML = html;
+      el.classList.remove('mermaid-pending');
+      el.removeAttribute('data-mermaid-src');
+      mermaidState.lastByIndex[Number(el.getAttribute('data-mermaid-index'))] = html;
+    }));
+  }
+
   function isRemoteOrSpecialSource(src) {
     if (/^[a-zA-Z]:[\\/]/.test(src)) return false;
     return /^(?:[a-zA-Z][a-zA-Z\d+.-]*:|\/\/|#)/.test(src);
@@ -613,6 +806,7 @@
   function renderMarkdown(md) {
     if (!md || !md.trim()) return '';
 
+    mermaidBlockIndex = 0;
     const processed = fixKoreanBoldSpans(md);
     let html = marked.parse(processed);
     html = rewriteHtmlImageSources(html);
@@ -636,19 +830,7 @@
   }
 
   // ─── Update Preview ───
-  let renderTimer = null;
-  function updatePreview() {
-    syncHighlight();
-    clearTimeout(renderTimer);
-    renderTimer = setTimeout(() => {
-      const t0 = performance.now();
-      const md = editor.value;
-      const html = renderMarkdown(md);
-
-      if (html) {
-        preview.innerHTML = html;
-      } else {
-        preview.innerHTML = `
+  const EMPTY_PREVIEW_HTML = `
           <div class="empty-state">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48">
               <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
@@ -656,14 +838,30 @@
             </svg>
             <p>Your rendered document will appear here</p>
           </div>`;
-      }
 
-      const elapsed = (performance.now() - t0).toFixed(1);
-      renderTime.textContent = `Render: ${elapsed}ms`;
+  // Render the editor content into the preview right away. The returned
+  // promise settles once any Mermaid diagrams have finished rendering.
+  function renderPreviewNow() {
+    clearTimeout(renderTimer);
+    const t0 = performance.now();
+    const md = editor.value;
+    const html = renderMarkdown(md);
 
-      updateStats(md);
-      saveToStorage(md);
-    }, 150);
+    preview.innerHTML = html || EMPTY_PREVIEW_HTML;
+
+    const elapsed = (performance.now() - t0).toFixed(1);
+    renderTime.textContent = `Render: ${elapsed}ms`;
+
+    updateStats(md);
+    saveToStorage(md);
+    return renderPendingMermaid(preview);
+  }
+
+  let renderTimer = null;
+  function updatePreview() {
+    syncHighlight();
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(renderPreviewNow, 150);
   }
 
   // ─── Stats ───
@@ -714,20 +912,129 @@
     try { return localStorage.getItem(STORAGE_KEY); } catch (_) { return null; }
   }
 
-  // ─── Theme ───
-  function setTheme(theme) {
+  // ─── Color Scheme ───
+  // Every scheme is a [data-theme] block in css/style.css; code-block token
+  // colors and Mermaid diagram colors are derived from it too.
+  const THEMES = {
+    light:   'Light',
+    dark:    'Dark',
+    monokai: 'Monokai',
+    mariana: 'Mariana',
+    aurora:  'Aurora'
+  };
+
+  function setTheme(theme, { rerender = true } = {}) {
+    if (!Object.prototype.hasOwnProperty.call(THEMES, theme)) theme = 'dark';
+    const changed = currentTheme() !== theme;
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem(THEME_KEY, theme);
-    const currentHref = hljsThemeLink.getAttribute('href');
-    const hljsBase = currentHref.substring(0, currentHref.lastIndexOf('/') + 1);
-    hljsThemeLink.href = theme === 'dark'
-      ? hljsBase + 'github-dark.min.css'
-      : hljsBase + 'github.min.css';
+    try { localStorage.setItem(THEME_KEY, theme); } catch (_) { /* storage unavailable */ }
+
+    themeDropdown.querySelectorAll('[data-theme-option]').forEach((btn) => {
+      btn.setAttribute('aria-checked', String(btn.dataset.themeOption === theme));
+    });
+    themeBtn.title = `Color scheme: ${THEMES[theme]}`;
+
+    // Diagrams bake their colors in at render time — redraw them.
+    if (rerender && changed && preview.querySelector('.mermaid-block')) {
+      renderPreviewNow();
+    }
   }
 
-  function toggleTheme() {
-    const current = document.documentElement.getAttribute('data-theme');
-    setTheme(current === 'dark' ? 'light' : 'dark');
+  function handleThemeOption(e) {
+    const btn = e.target.closest('[data-theme-option]');
+    if (!btn) return;
+    closeDropdowns();
+    setTheme(btn.dataset.themeOption);
+  }
+
+  // ─── Text Size (editor font size / preview zoom) ───
+  // The preview is scaled with CSS zoom on the article, so text, math,
+  // diagrams and the column width all grow together. It is a view setting
+  // only: PDF export and print always use 100%.
+  const ZOOM_MIN = 50;
+  const ZOOM_MAX = 200;
+  const ZOOM_STEP = 10;
+  const EDITOR_BASE_FONT_PX = 14;
+  const ZOOM_KEYS = { editor: 'mdrenderer_editor_zoom', preview: 'mdrenderer_preview_zoom' };
+  const zoomLevels = { editor: 100, preview: 100 };
+
+  function clampZoom(pct) {
+    const n = Math.round(Number(pct));
+    if (!Number.isFinite(n)) return 100;
+    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
+  }
+
+  function setZoom(target, pct, { persist = true } = {}) {
+    pct = clampZoom(pct);
+    const scroller = target === 'editor' ? editor : previewWrap;
+    const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+    const ratio = maxScroll > 0 ? scroller.scrollTop / maxScroll : 0;
+
+    zoomLevels[target] = pct;
+    if (target === 'editor') {
+      editorWrap.style.setProperty('--editor-font-size', `${(EDITOR_BASE_FONT_PX * pct) / 100}px`);
+    } else {
+      preview.style.zoom = pct === 100 ? '' : String(pct / 100);
+    }
+
+    // Keep the same relative reading position after the reflow.
+    const newMax = scroller.scrollHeight - scroller.clientHeight;
+    scroller.scrollTop = ratio * Math.max(0, newMax);
+    if (target === 'editor') syncHighlightMetrics();
+
+    const control = document.querySelector(`.zoom-control[data-zoom-target="${target}"]`);
+    if (control) {
+      const slider = control.querySelector('.zoom-slider');
+      slider.value = String(pct);
+      slider.style.setProperty('--fill', `${((pct - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN)) * 100}%`);
+      control.querySelector('.zoom-value').textContent = `${pct}%`;
+    }
+
+    if (persist) {
+      try { localStorage.setItem(ZOOM_KEYS[target], String(pct)); } catch (_) { /* storage unavailable */ }
+    }
+  }
+
+  // Buttons snap to the 10% grid: 105% → 110% / 100%.
+  function stepZoom(target, direction) {
+    const current = zoomLevels[target];
+    const snapped = direction > 0
+      ? Math.floor(current / ZOOM_STEP) * ZOOM_STEP + ZOOM_STEP
+      : Math.ceil(current / ZOOM_STEP) * ZOOM_STEP - ZOOM_STEP;
+    setZoom(target, snapped);
+  }
+
+  function initZoomControls() {
+    document.querySelectorAll('.zoom-control').forEach((control) => {
+      const target = control.dataset.zoomTarget;
+      control.querySelector('.zoom-slider').addEventListener('input', (e) => setZoom(target, e.target.value));
+      control.addEventListener('click', (e) => {
+        const stepBtn = e.target.closest('[data-zoom-step]');
+        if (stepBtn) stepZoom(target, Number(stepBtn.dataset.zoomStep));
+        else if (e.target.closest('[data-zoom-reset]')) setZoom(target, 100);
+      });
+    });
+
+    // Ctrl + wheel (or a trackpad pinch) over a pane zooms that pane.
+    const bindWheel = (el, target) => {
+      let accumulated = 0;
+      el.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        accumulated += e.deltaY;
+        if (Math.abs(accumulated) < 40) return;   // one mouse notch ≈ 100
+        stepZoom(target, accumulated < 0 ? 1 : -1);
+        accumulated = 0;
+      }, { passive: false });
+    };
+    bindWheel(editorWrap, 'editor');
+    bindWheel(previewWrap, 'preview');
+
+    for (const target of Object.keys(ZOOM_KEYS)) {
+      let saved = null;
+      try { saved = localStorage.getItem(ZOOM_KEYS[target]); } catch (_) { /* storage unavailable */ }
+      setZoom(target, saved === null ? 100 : saved, { persist: false });
+    }
   }
 
   // ─── View Mode ───
@@ -947,39 +1254,41 @@
     }
   });
 
-  // ─── PDF Export Dropdown ───
-  function togglePdfDropdown(e) {
+  // ─── Dropdown Menus (theme / save / PDF export) ───
+  const dropdownGroups = [themeGroup, saveGroup, pdfExportGroup].filter(Boolean);
+
+  function setDropdownOpen(group, open) {
+    group.classList.toggle('open', open);
+    const trigger = group.querySelector('[aria-haspopup]');
+    if (trigger) trigger.setAttribute('aria-expanded', String(open));
+  }
+
+  function closeDropdowns(except) {
+    dropdownGroups.forEach((group) => { if (group !== except) setDropdownOpen(group, false); });
+  }
+
+  function toggleDropdown(group, e) {
     e.stopPropagation();
-    pdfExportGroup.classList.toggle('open');
-    closeSaveDropdown();
-  }
-
-  function closePdfDropdown() {
-    pdfExportGroup.classList.remove('open');
-  }
-
-  // ─── Save Dropdown ───
-  function toggleSaveDropdown(e) {
-    e.stopPropagation();
-    saveGroup.classList.toggle('open');
-    closePdfDropdown();
-  }
-
-  function closeSaveDropdown() {
-    if (saveGroup) saveGroup.classList.remove('open');
+    closeDropdowns(group);
+    setDropdownOpen(group, !group.classList.contains('open'));
   }
 
   function handleSaveOption(e) {
     const btn = e.target.closest('[data-save]');
     if (!btn) return;
-    closeSaveDropdown();
+    closeDropdowns();
     if (btn.dataset.save === 'save') saveFile();
     else if (btn.dataset.save === 'saveAs') saveFileAs();
   }
 
   document.addEventListener('click', (e) => {
-    if (!pdfExportGroup.contains(e.target)) closePdfDropdown();
-    if (saveGroup && !saveGroup.contains(e.target)) closeSaveDropdown();
+    dropdownGroups.forEach((group) => {
+      if (!group.contains(e.target)) setDropdownOpen(group, false);
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeDropdowns();
   });
 
   async function openMarkdownFile() {
@@ -1092,11 +1401,14 @@
     pdfOverlay.classList.add('visible');
 
     try {
-      const html = renderMarkdown(editor.value);
-      preview.innerHTML = html || `
+      if (editor.value.trim()) {
+        await renderPreviewNow();   // includes finished Mermaid diagrams
+      } else {
+        preview.innerHTML = `
         <div class="empty-state">
           <p>No content to export.</p>
         </div>`;
+      }
 
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
@@ -1124,14 +1436,14 @@
       : 'Generating multi-page PDF...';
 
     try {
-      const html = renderMarkdown(editor.value);
-      if (!html || !html.trim()) {
+      if (!editor.value.trim()) {
         showToast('No content to export.', 'error');
         return;
       }
 
-      // Render to preview (math is already KaTeX HTML), then grab the output.
-      preview.innerHTML = html;
+      // Render to preview (math is already KaTeX HTML) and wait for any
+      // Mermaid diagrams, then grab the output.
+      await renderPreviewNow();
 
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
@@ -1180,7 +1492,7 @@
     const btn = e.target.closest('.pdf-option');
     if (!btn) return;
 
-    closePdfDropdown();
+    closeDropdowns();
 
     const mode   = btn.dataset.mode;
     const format = btn.dataset.format || 'a4';
@@ -1194,7 +1506,11 @@
 
   // ─── Copy HTML ───
   async function copyHtml() {
-    const html = renderMarkdown(editor.value);
+    let html = '';
+    if (editor.value.trim()) {
+      await renderPreviewNow();   // so diagrams are copied as finished SVG
+      html = preview.innerHTML;
+    }
     try {
       await navigator.clipboard.writeText(html);
       showToast('HTML copied to clipboard', 'success');
@@ -1231,8 +1547,10 @@ A beautiful **Markdown + LaTeX** editor with live preview and PDF export.
 - **Live Preview** — See your rendered document in real-time
 - **LaTeX Equations** — Full KaTeX support with all delimiter styles
 - **Syntax Highlighting** — Code blocks with language detection
+- **Diagrams** — \`mermaid\` code blocks render as flowcharts, sequence diagrams, and more
 - **PDF Export** — Save your rendered document as a high-quality PDF
-- **Dark / Light Theme** — Toggle between themes for comfortable editing
+- **Color Schemes** — Light, Dark, Monokai, Mariana, and Aurora (palette button in the toolbar)
+- **Text Size** — Slider in each pane header, or Ctrl + mouse wheel over a pane
 - **Resizable Panes** — Drag the divider to adjust editor/preview ratio
 
 ---
@@ -1272,15 +1590,42 @@ $$
 \\mathbf{A} = \\begin{pmatrix} a_{11} & a_{12} & \\cdots & a_{1n} \\\\ a_{21} & a_{22} & \\cdots & a_{2n} \\\\ \\vdots & \\vdots & \\ddots & \\vdots \\\\ a_{m1} & a_{m2} & \\cdots & a_{mn} \\end{pmatrix}
 $$
 
-### Using \\( ... \\) Delimiters
+### Using \`\\( ... \\)\` Delimiters
 
 The binomial coefficient \\(\\binom{n}{k} = \\frac{n!}{k!(n-k)!}\\) counts the number of ways to choose \\(k\\) items from \\(n\\).
 
-### Using \\[ ... \\] Delimiters
+### Using \`\\[ ... \\]\` Delimiters
 
 \\[
 \\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}
 \\]
+
+---
+
+## Diagrams
+
+Fenced \`mermaid\` blocks render as diagrams, the same syntax ChatGPT and Claude use:
+
+\`\`\`mermaid
+flowchart LR
+    A[Write Markdown] --> B{Has math?}
+    B -- Yes --> C[KaTeX]
+    B -- No --> D[marked.js]
+    C --> E[Live preview]
+    D --> E
+    E --> F[(PDF export)]
+\`\`\`
+
+\`\`\`mermaid
+sequenceDiagram
+    participant U as You
+    participant E as Editor
+    participant S as Server
+    U->>E: Type Markdown
+    E-->>U: Live preview
+    U->>S: Export PDF
+    S-->>U: document.pdf
+\`\`\`
 
 ---
 
@@ -1321,9 +1666,9 @@ def gradient_descent(f, grad_f, x0, lr=0.01, epochs=1000):
 | Constant | Symbol | Value |
 |----------|--------|-------|
 | Speed of Light | $c$ | $3 \\times 10^8 \\, \\text{m/s}$ |
-| Planck's Constant | $h$ | $6.626 \\times 10^{-34} \\, \\text{J·s}$ |
+| Planck's Constant | $h$ | $6.626 \\times 10^{-34} \\, \\text{J}\\cdot\\text{s}$ |
 | Boltzmann's Constant | $k_B$ | $1.381 \\times 10^{-23} \\, \\text{J/K}$ |
-| Gravitational Constant | $G$ | $6.674 \\times 10^{-11} \\, \\text{N·m}^2/\\text{kg}^2$ |
+| Gravitational Constant | $G$ | $6.674 \\times 10^{-11} \\, \\text{N}\\cdot\\text{m}^2/\\text{kg}^2$ |
 
 ---
 
@@ -1341,8 +1686,9 @@ def gradient_descent(f, grad_f, x0, lr=0.01, epochs=1000):
 - [x] Markdown rendering
 - [x] LaTeX equation support
 - [x] Syntax highlighting
+- [x] Mermaid diagrams
 - [x] PDF export
-- [x] Dark / Light theme
+- [x] Color schemes
 - [x] Resizable split panes
 
 `;
@@ -1350,12 +1696,14 @@ def gradient_descent(f, grad_f, x0, lr=0.01, epochs=1000):
 
   // ─── Initialization ───
   function init() {
-    const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
-    setTheme(savedTheme);
+    let savedTheme = null;
+    try { savedTheme = localStorage.getItem(THEME_KEY); } catch (_) { /* storage unavailable */ }
+    setTheme(savedTheme || 'dark', { rerender: false });
 
     const savedContent = loadFromStorage();
     editor.value = savedContent !== null ? savedContent : getSampleContent();
 
+    initZoomControls();
     updateFileStatus();
     updatePreview();
     updateCursorPos();
@@ -1373,11 +1721,12 @@ def gradient_descent(f, grad_f, x0, lr=0.01, epochs=1000):
       window.addEventListener('resize', syncHighlightMetrics);
     }
 
-    themeToggle.addEventListener('click', toggleTheme);
+    themeBtn.addEventListener('click', (e) => toggleDropdown(themeGroup, e));
+    themeDropdown.addEventListener('click', handleThemeOption);
     if (openFileBtn) openFileBtn.addEventListener('click', openMarkdownFile);
-    if (saveBtn) saveBtn.addEventListener('click', toggleSaveDropdown);
+    if (saveBtn) saveBtn.addEventListener('click', (e) => toggleDropdown(saveGroup, e));
     if (saveDropdown) saveDropdown.addEventListener('click', handleSaveOption);
-    exportPdfBtn.addEventListener('click', togglePdfDropdown);
+    exportPdfBtn.addEventListener('click', (e) => toggleDropdown(pdfExportGroup, e));
     pdfDropdown.addEventListener('click', handlePdfOption);
     copyHtmlBtn.addEventListener('click', copyHtml);
 

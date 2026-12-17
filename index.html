@@ -4,23 +4,37 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MD Renderer — Markdown + LaTeX → PDF</title>
+  <script>
+    // Apply the saved color scheme before first paint (no dark flash).
+    try {
+      var savedTheme = localStorage.getItem('mdrenderer_theme');
+      if (/^(light|dark|monokai|mariana|aurora)$/.test(savedTheme)) {
+        document.documentElement.setAttribute('data-theme', savedTheme);
+      }
+    } catch (_) { /* storage unavailable */ }
+  </script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2358a6ff' stroke-width='2'%3E%3Cpath d='M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z'/%3E%3Cpolyline points='14,2 14,8 20,8'/%3E%3Cpath d='M8 13h3' stroke-linecap='round'/%3E%3Cpath d='M8 17h6' stroke-linecap='round'/%3E%3Cpath d='M8 9h1' stroke-linecap='round'/%3E%3C/svg%3E">
 
   <!-- KaTeX -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
 
   <!-- Marked.js (UMD browser build) -->
-  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/lib/marked.umd.js"></script>
 
-  <!-- highlight.js (browser UMD build — includes all common languages) -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" id="hljs-theme">
+  <!-- highlight.js (browser UMD build — includes all common languages).
+       Token colors come from css/style.css so they follow the color scheme. -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 
-  <!-- Google Fonts -->
+  <!-- Mermaid (~2.7 MB) is loaded by js/app.js only when a ```mermaid block
+       appears. Kept here so offline mode rewrites the URL like the others. -->
+  <meta name="mermaid-src" content="https://cdnjs.cloudflare.com/ajax/libs/mermaid/11.12.0/mermaid.min.js">
+
+  <!-- Google Fonts (Bricolage Grotesque / Plus Jakarta Sans / IBM Plex Mono
+       are only downloaded when the Aurora scheme uses them) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Merriweather:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Bricolage+Grotesque:wght@500;600;700&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 
   <!-- App CSS -->
   <link rel="stylesheet" href="css/style.css">
@@ -110,10 +124,40 @@
 
       <div class="toolbar-sep"></div>
 
-      <button class="tool-btn" id="themeToggle" title="Toggle Theme">
-        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-      </button>
+      <div class="pdf-export-group" id="themeGroup">
+        <button class="tool-btn tool-btn-dropdown" id="themeBtn" title="Color scheme" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4 4h-2.2a1.8 1.8 0 0 0-1.3 3.1A1.6 1.6 0 0 1 12 22z"/><circle cx="7.5" cy="10.5" r="1.2" fill="currentColor"/><circle cx="11" cy="6.8" r="1.2" fill="currentColor"/><circle cx="16" cy="8" r="1.2" fill="currentColor"/></svg>
+          <svg class="dropdown-caret" viewBox="0 0 12 12" width="8" height="8" fill="currentColor"><path d="M2 4.5l4 4 4-4z"/></svg>
+        </button>
+        <div class="pdf-export-dropdown theme-dropdown" id="themeDropdown" role="menu" aria-label="Color scheme">
+          <button class="pdf-option theme-option" data-theme-option="light" role="menuitemradio" aria-checked="false">
+            <span class="theme-swatch" style="--sw-bg:#ffffff;--sw-a:#0969da;--sw-b:#cf222e"></span>
+            Light
+            <svg class="theme-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg>
+          </button>
+          <button class="pdf-option theme-option" data-theme-option="dark" role="menuitemradio" aria-checked="false">
+            <span class="theme-swatch" style="--sw-bg:#0d1117;--sw-a:#58a6ff;--sw-b:#ff7b72"></span>
+            Dark
+            <svg class="theme-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg>
+          </button>
+          <div class="pdf-dropdown-sep"></div>
+          <button class="pdf-option theme-option" data-theme-option="monokai" role="menuitemradio" aria-checked="false">
+            <span class="theme-swatch" style="--sw-bg:#272822;--sw-a:#a6e22e;--sw-b:#f92672"></span>
+            Monokai
+            <svg class="theme-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg>
+          </button>
+          <button class="pdf-option theme-option" data-theme-option="mariana" role="menuitemradio" aria-checked="false">
+            <span class="theme-swatch" style="--sw-bg:#303841;--sw-a:#f9ae58;--sw-b:#6699cc"></span>
+            Mariana
+            <svg class="theme-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg>
+          </button>
+          <button class="pdf-option theme-option" data-theme-option="aurora" role="menuitemradio" aria-checked="false">
+            <span class="theme-swatch theme-swatch-aurora"></span>
+            Aurora
+            <svg class="theme-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg>
+          </button>
+        </div>
+      </div>
 
       <div class="toolbar-sep"></div>
 
@@ -176,9 +220,17 @@
     <section class="pane editor-pane" id="editorPane">
       <div class="pane-header">
         <span class="pane-label">Markdown + LaTeX</span>
-        <span class="pane-stats" id="editorStats">0 words</span>
+        <div class="pane-header-right">
+          <div class="zoom-control" data-zoom-target="editor" title="Editor text size (or Ctrl + mouse wheel over the editor)">
+            <button class="zoom-btn zoom-btn-small" data-zoom-step="-1" aria-label="Smaller editor text">A</button>
+            <input type="range" class="zoom-slider" min="50" max="200" step="5" value="100" aria-label="Editor text size">
+            <button class="zoom-btn zoom-btn-large" data-zoom-step="1" aria-label="Larger editor text">A</button>
+            <button class="zoom-value" data-zoom-reset title="Reset to 100%">100%</button>
+          </div>
+          <span class="pane-stats" id="editorStats">0 words</span>
+        </div>
       </div>
-      <div class="editor-wrap">
+      <div class="editor-wrap" id="editorWrap">
         <pre class="editor-highlight" id="editorHighlight" aria-hidden="true" inert></pre>
         <textarea
           id="editor"
@@ -198,12 +250,20 @@
     <section class="pane preview-pane" id="previewPane">
       <div class="pane-header">
         <span class="pane-label">Preview</span>
-        <button class="pane-btn" id="copyHtmlBtn" title="Copy rendered HTML">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          <span>Copy HTML</span>
-        </button>
+        <div class="pane-header-right">
+          <div class="zoom-control" data-zoom-target="preview" title="Preview size (or Ctrl + mouse wheel over the preview) — does not change PDF output">
+            <button class="zoom-btn zoom-btn-small" data-zoom-step="-1" aria-label="Smaller preview">A</button>
+            <input type="range" class="zoom-slider" min="50" max="200" step="5" value="100" aria-label="Preview size">
+            <button class="zoom-btn zoom-btn-large" data-zoom-step="1" aria-label="Larger preview">A</button>
+            <button class="zoom-value" data-zoom-reset title="Reset to 100%">100%</button>
+          </div>
+          <button class="pane-btn" id="copyHtmlBtn" title="Copy rendered HTML">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Copy HTML</span>
+          </button>
+        </div>
       </div>
-      <div class="preview-wrap">
+      <div class="preview-wrap" id="previewWrap">
         <article class="preview-content markdown-body" id="preview">
           <div class="empty-state">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14,2 14,8 20,8"/></svg>
@@ -224,7 +284,7 @@
       <span id="statusChars">0 characters</span>
     </div>
     <div class="status-right">
-      <span class="status-engine">marked.js + KaTeX</span>
+      <span class="status-engine">marked.js + KaTeX + Mermaid</span>
       <span class="status-sep">|</span>
       <span id="renderTime">Render: 0ms</span>
     </div>

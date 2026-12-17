@@ -14,18 +14,20 @@ const SKIP_CHROMIUM = process.argv.includes('--skip-chromium');
 // ─── CDN assets to mirror locally ───
 
 const CDN_ASSETS = [
-  { url: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css',                dest: 'katex/katex.min.css' },
-  { url: 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js',                 dest: 'katex/katex.min.js' },
-  { url: 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js',                 dest: 'marked/marked.umd.js' },
+  { url: 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css',           dest: 'katex/katex.min.css' },
+  { url: 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js',            dest: 'katex/katex.min.js' },
+  { url: 'https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/lib/marked.umd.js',       dest: 'marked/marked.umd.js' },
   { url: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js',  dest: 'hljs/highlight.min.js' },
-  { url: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css', dest: 'hljs/styles/github-dark.min.css' },
-  { url: 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css',      dest: 'hljs/styles/github.min.css' },
+  // Self-contained IIFE build; index.html names it in <meta name="mermaid-src">.
+  { url: 'https://cdnjs.cloudflare.com/ajax/libs/mermaid/11.12.0/mermaid.min.js',       dest: 'mermaid/mermaid.min.js' },
 ];
 
+// Must match the Google Fonts URL in index.html and server.js.
 const GOOGLE_FONTS_URL =
-  'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Merriweather:ital,wght@0,400;0,700;1,400&display=swap';
+  'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Bricolage+Grotesque:wght@500;600;700&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap';
 
-const KATEX_CDN_BASE = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/';
+// unpkg, not cdnjs: cdnjs omits the .ttf fonts that katex.min.css references.
+const KATEX_CDN_BASE = 'https://unpkg.com/katex@0.16.11/dist/';
 
 // ─── HTTP helper (follows redirects, supports custom headers) ───
 

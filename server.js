@@ -36,7 +36,13 @@ if (vendorManifest) {
 
   app.use('/vendor', express.static(path.join(__dirname, 'vendor'), {
     maxAge: '7d',
-    immutable: true
+    immutable: true,
+    // The PDF page is loaded with page.setContent(), i.e. from about:blank,
+    // so its requests to this server are cross-origin. Fonts need CORS: without
+    // this header Chrome drops the KaTeX and Inter fonts and the PDF falls back
+    // to Times New Roman / Cambria Math — equations stop looking like KaTeX.
+    // Only public library files live under /vendor.
+    setHeaders: (res) => res.setHeader('Access-Control-Allow-Origin', '*')
   }));
 }
 
@@ -219,7 +225,11 @@ function readAppCss() {
 }
 
 // ─── CDN URL resolution (passthrough online, localhost in offline mode) ───
-const GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Merriweather:ital,wght@0,400;0,700;1,400&display=swap';
+// Must match the Google Fonts URL in index.html and scripts/prepare-offline.js.
+const GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Bricolage+Grotesque:wght@500;600;700&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap';
+
+// Color schemes defined in css/style.css ([data-theme="…"]).
+const THEMES = new Set(['light', 'dark', 'monokai', 'mariana', 'aurora']);
 
 function resolveCdnUrl(cdnUrl) {
   if (!vendorManifest || !vendorManifest.urlMap[cdnUrl]) return cdnUrl;
@@ -230,11 +240,9 @@ function resolveCdnUrl(cdnUrl) {
 
 // ─── Build the standalone HTML that Puppeteer will render ───
 function buildHtml(renderedHtml, theme) {
-  const appCss    = readAppCss();
-  const hljsTheme = theme === 'dark' ? 'github-dark' : 'github';
+  const appCss    = readAppCss();   // includes the code-highlight colors for every theme
 
-  const katexCss = resolveCdnUrl('https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css');
-  const hljsCss  = resolveCdnUrl(`https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/${hljsTheme}.min.css`);
+  const katexCss = resolveCdnUrl('https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css');
   const fontsUrl = resolveCdnUrl(GOOGLE_FONTS_URL);
 
   const preconnect = vendorManifest
@@ -248,7 +256,6 @@ function buildHtml(renderedHtml, theme) {
   <meta charset="UTF-8">
 
   <link rel="stylesheet" href="${katexCss}">
-  <link rel="stylesheet" href="${hljsCss}">
   ${preconnect}
   <link href="${fontsUrl}" rel="stylesheet">
 
@@ -391,10 +398,11 @@ app.get('/api/local-file', (req, res) => {
 app.post('/api/export-pdf', async (req, res) => {
   const {
     html,
-    theme  = 'dark',
     mode   = 'multi',
     format = 'a4'
   } = req.body;
+  // Interpolated into the page's data-theme attribute — allow-list it.
+  const theme = THEMES.has(req.body.theme) ? req.body.theme : 'dark';
 
   if (!html || !html.trim()) {
     return res.status(400).json({ error: 'No HTML content provided.' });
